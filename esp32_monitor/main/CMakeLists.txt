@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "wifi_manager.c"
+        "mqtt_manager.c"
+        "oled.c"
+        "uart_handler.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        driver
+        esp_wifi
+        esp_event
+        nvs_flash
+        esp_netif
+        mqtt
+        esp_http_server
+        freertos
+        log
+        esp_timer
+        esp_system
+)
+# esp_smartconfig header is part of esp_wifi — no separate entry needed

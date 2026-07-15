@@ -1,0 +1,22 @@
+# ESP-IDF build output
+esp32_monitor/build/
+esp32_monitor/sdkconfig
+esp32_monitor/sdkconfig.old
+esp32_monitor/dependencies.lock
+esp32_monitor/managed_components/
+
+# macOS
+.DS_Store
+**/.DS_Store
+__MACOSX/
+
+# VS Code
+.vscode/
+
+# CMake
+CMakeFiles/
+cmake_install.cmake
+Makefile
+
+# Logs
+*.log

@@ -1,0 +1,291 @@
+/*
+ * oled.c  |  SSD1306 128×64 driver  |  IDF v5.1
+ * Uses legacy driver/i2c.h  (still fully supported in v5.1)
+ * Built-in 5×8 font, no external library needed.
+ */
+
+#include "oled.h"
+#include "config.h"
+#include "driver/i2c.h"
+#include "esp_log.h"
+#include <string.h>
+#include <stdio.h>
+
+static const char *TAG = "OLED";
+
+/* ── I2C helpers ─────────────────────────────────────────────────── */
+#define CMD  0x00
+#define DAT  0x40
+#define TIMEOUT_MS  50
+
+static esp_err_t i2c_write(uint8_t ctrl, const uint8_t *buf, size_t len)
+{
+    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+    i2c_master_start(cmd);
+    i2c_master_write_byte(cmd, (OLED_I2C_ADDR << 1) | I2C_MASTER_WRITE, true);
+    i2c_master_write_byte(cmd, ctrl, true);
+    i2c_master_write(cmd, buf, len, true);
+    i2c_master_stop(cmd);
+    esp_err_t r = i2c_master_cmd_begin(OLED_I2C_NUM, cmd,
+                                        pdMS_TO_TICKS(TIMEOUT_MS));
+    i2c_cmd_link_delete(cmd);
+    return r;
+}
+
+static inline esp_err_t send_cmd(uint8_t c)  { return i2c_write(CMD, &c, 1); }
+static inline esp_err_t send_data(const uint8_t *d, size_t n)
+                                              { return i2c_write(DAT, d, n); }
+
+/* ── Framebuffer (8 pages × 128 bytes) ──────────────────────────── */
+static uint8_t s_fb[8][OLED_WIDTH];
+static bool    s_ok = false;
+
+/* ── Flush to display ────────────────────────────────────────────── */
+static void flush(void)
+{
+    send_cmd(0x21); send_cmd(0); send_cmd(127);   /* col 0-127 */
+    send_cmd(0x22); send_cmd(0); send_cmd(7);     /* page 0-7  */
+    for (int p = 0; p < 8; p++)
+        send_data(s_fb[p], OLED_WIDTH);
+}
+
+/* ── 5×8 ASCII font (32-126) ─────────────────────────────────────── */
+static const uint8_t FONT[][5] = {
+    {0x00,0x00,0x00,0x00,0x00}, /* ' ' */
+    {0x00,0x00,0x5F,0x00,0x00}, /* '!' */
+    {0x00,0x07,0x00,0x07,0x00}, /* '"' */
+    {0x14,0x7F,0x14,0x7F,0x14}, /* '#' */
+    {0x24,0x2A,0x7F,0x2A,0x12}, /* '$' */
+    {0x23,0x13,0x08,0x64,0x62}, /* '%' */
+    {0x36,0x49,0x55,0x22,0x50}, /* '&' */
+    {0x00,0x05,0x03,0x00,0x00}, /* '\'' */
+    {0x00,0x1C,0x22,0x41,0x00}, /* '(' */
+    {0x00,0x41,0x22,0x1C,0x00}, /* ')' */
+    {0x14,0x08,0x3E,0x08,0x14}, /* '*' */
+    {0x08,0x08,0x3E,0x08,0x08}, /* '+' */
+    {0x00,0x50,0x30,0x00,0x00}, /* ',' */
+    {0x08,0x08,0x08,0x08,0x08}, /* '-' */
+    {0x00,0x60,0x60,0x00,0x00}, /* '.' */
+    {0x20,0x10,0x08,0x04,0x02}, /* '/' */
+    {0x3E,0x51,0x49,0x45,0x3E}, /* '0' */
+    {0x00,0x42,0x7F,0x40,0x00}, /* '1' */
+    {0x42,0x61,0x51,0x49,0x46}, /* '2' */
+    {0x21,0x41,0x45,0x4B,0x31}, /* '3' */
+    {0x18,0x14,0x12,0x7F,0x10}, /* '4' */
+    {0x27,0x45,0x45,0x45,0x39}, /* '5' */
+    {0x3C,0x4A,0x49,0x49,0x30}, /* '6' */
+    {0x01,0x71,0x09,0x05,0x03}, /* '7' */
+    {0x36,0x49,0x49,0x49,0x36}, /* '8' */
+    {0x06,0x49,0x49,0x29,0x1E}, /* '9' */
+    {0x00,0x36,0x36,0x00,0x00}, /* ':' */
+    {0x00,0x56,0x36,0x00,0x00}, /* ';' */
+    {0x08,0x14,0x22,0x41,0x00}, /* '<' */
+    {0x14,0x14,0x14,0x14,0x14}, /* '=' */
+    {0x00,0x41,0x22,0x14,0x08}, /* '>' */
+    {0x02,0x01,0x51,0x09,0x06}, /* '?' */
+    {0x32,0x49,0x79,0x41,0x3E}, /* '@' */
+    {0x7E,0x11,0x11,0x11,0x7E}, /* 'A' */
+    {0x7F,0x49,0x49,0x49,0x36}, /* 'B' */
+    {0x3E,0x41,0x41,0x41,0x22}, /* 'C' */
+    {0x7F,0x41,0x41,0x22,0x1C}, /* 'D' */
+    {0x7F,0x49,0x49,0x49,0x41}, /* 'E' */
+    {0x7F,0x09,0x09,0x09,0x01}, /* 'F' */
+    {0x3E,0x41,0x49,0x49,0x7A}, /* 'G' */
+    {0x7F,0x08,0x08,0x08,0x7F}, /* 'H' */
+    {0x00,0x41,0x7F,0x41,0x00}, /* 'I' */
+    {0x20,0x40,0x41,0x3F,0x01}, /* 'J' */
+    {0x7F,0x08,0x14,0x22,0x41}, /* 'K' */
+    {0x7F,0x40,0x40,0x40,0x40}, /* 'L' */
+    {0x7F,0x02,0x0C,0x02,0x7F}, /* 'M' */
+    {0x7F,0x04,0x08,0x10,0x7F}, /* 'N' */
+    {0x3E,0x41,0x41,0x41,0x3E}, /* 'O' */
+    {0x7F,0x09,0x09,0x09,0x06}, /* 'P' */
+    {0x3E,0x41,0x51,0x21,0x5E}, /* 'Q' */
+    {0x7F,0x09,0x19,0x29,0x46}, /* 'R' */
+    {0x46,0x49,0x49,0x49,0x31}, /* 'S' */
+    {0x01,0x01,0x7F,0x01,0x01}, /* 'T' */
+    {0x3F,0x40,0x40,0x40,0x3F}, /* 'U' */
+    {0x1F,0x20,0x40,0x20,0x1F}, /* 'V' */
+    {0x3F,0x40,0x38,0x40,0x3F}, /* 'W' */
+    {0x63,0x14,0x08,0x14,0x63}, /* 'X' */
+    {0x07,0x08,0x70,0x08,0x07}, /* 'Y' */
+    {0x61,0x51,0x49,0x45,0x43}, /* 'Z' */
+    {0x00,0x7F,0x41,0x41,0x00}, /* '[' */
+    {0x02,0x04,0x08,0x10,0x20}, /* '\\' */
+    {0x00,0x41,0x41,0x7F,0x00}, /* ']' */
+    {0x04,0x02,0x01,0x02,0x04}, /* '^' */
+    {0x40,0x40,0x40,0x40,0x40}, /* '_' */
+    {0x00,0x01,0x02,0x04,0x00}, /* '`' */
+    {0x20,0x54,0x54,0x54,0x78}, /* 'a' */
+    {0x7F,0x48,0x44,0x44,0x38}, /* 'b' */
+    {0x38,0x44,0x44,0x44,0x20}, /* 'c' */
+    {0x38,0x44,0x44,0x48,0x7F}, /* 'd' */
+    {0x38,0x54,0x54,0x54,0x18}, /* 'e' */
+    {0x08,0x7E,0x09,0x01,0x02}, /* 'f' */
+    {0x0C,0x52,0x52,0x52,0x3E}, /* 'g' */
+    {0x7F,0x08,0x04,0x04,0x78}, /* 'h' */
+    {0x00,0x44,0x7D,0x40,0x00}, /* 'i' */
+    {0x20,0x40,0x44,0x3D,0x00}, /* 'j' */
+    {0x7F,0x10,0x28,0x44,0x00}, /* 'k' */
+    {0x00,0x41,0x7F,0x40,0x00}, /* 'l' */
+    {0x7C,0x04,0x18,0x04,0x78}, /* 'm' */
+    {0x7C,0x08,0x04,0x04,0x78}, /* 'n' */
+    {0x38,0x44,0x44,0x44,0x38}, /* 'o' */
+    {0x7C,0x14,0x14,0x14,0x08}, /* 'p' */
+    {0x08,0x14,0x14,0x18,0x7C}, /* 'q' */
+    {0x7C,0x08,0x04,0x04,0x08}, /* 'r' */
+    {0x48,0x54,0x54,0x54,0x20}, /* 's' */
+    {0x04,0x3F,0x44,0x40,0x20}, /* 't' */
+    {0x3C,0x40,0x40,0x20,0x7C}, /* 'u' */
+    {0x1C,0x20,0x40,0x20,0x1C}, /* 'v' */
+    {0x3C,0x40,0x30,0x40,0x3C}, /* 'w' */
+    {0x44,0x28,0x10,0x28,0x44}, /* 'x' */
+    {0x0C,0x50,0x50,0x50,0x3C}, /* 'y' */
+    {0x44,0x64,0x54,0x4C,0x44}, /* 'z' */
+    {0x00,0x08,0x36,0x41,0x00}, /* '{' */
+    {0x00,0x00,0x7F,0x00,0x00}, /* '|' */
+    {0x00,0x41,0x36,0x08,0x00}, /* '}' */
+    {0x10,0x08,0x08,0x10,0x08}, /* '~' */
+};
+#define FONT_W    6   /* 5 data + 1 gap */
+#define FONT_FIRST 32
+#define FONT_LAST  126
+
+/* ── Draw string into framebuffer row ────────────────────────────── */
+static void fb_str(uint8_t row, uint8_t col_px, const char *s, bool inv)
+{
+    if (row > 7) return;
+    uint8_t x = col_px;
+    while (*s && x + FONT_W <= OLED_WIDTH) {
+        uint8_t ch = (uint8_t)*s++;
+        if (ch < FONT_FIRST || ch > FONT_LAST) ch = '?';
+        const uint8_t *g = FONT[ch - FONT_FIRST];
+        for (int i = 0; i < 5; i++)
+            s_fb[row][x++] = inv ? ~g[i] : g[i];
+        s_fb[row][x++] = inv ? 0xFF : 0x00;
+    }
+    /* pad rest of row */
+    while (x < OLED_WIDTH)
+        s_fb[row][x++] = inv ? 0xFF : 0x00;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ *  Init
+ * ═══════════════════════════════════════════════════════════════════ */
+esp_err_t oled_init(void)
+{
+    /* I2C master */
+    const i2c_config_t i2c_cfg = {
+        .mode             = I2C_MODE_MASTER,
+        .sda_io_num       = OLED_SDA_GPIO,
+        .scl_io_num       = OLED_SCL_GPIO,
+        .sda_pullup_en    = GPIO_PULLUP_ENABLE,
+        .scl_pullup_en    = GPIO_PULLUP_ENABLE,
+        .master.clk_speed = OLED_I2C_FREQ_HZ,
+    };
+    ESP_ERROR_CHECK(i2c_param_config(OLED_I2C_NUM, &i2c_cfg));
+    ESP_ERROR_CHECK(i2c_driver_install(OLED_I2C_NUM, I2C_MODE_MASTER, 0, 0, 0));
+
+    /* SSD1306 init sequence */
+    const uint8_t init_seq[] = {
+        0xAE,        /* display OFF            */
+        0xD5, 0x80,  /* clock div              */
+        0xA8, 0x3F,  /* mux 64                 */
+        0xD3, 0x00,  /* display offset 0       */
+        0x40,        /* start line 0           */
+        0x8D, 0x14,  /* charge pump ON         */
+        0x20, 0x00,  /* horizontal addressing  */
+        0xA1,        /* segment remap          */
+        0xC8,        /* COM flip               */
+        0xDA, 0x12,  /* COM pins               */
+        0x81, 0xCF,  /* contrast               */
+        0xD9, 0xF1,  /* pre-charge             */
+        0xDB, 0x40,  /* VCOMH                  */
+        0xA4,        /* follow RAM             */
+        0xA6,        /* normal (not inverted)  */
+        0xAF,        /* display ON             */
+    };
+    for (size_t i = 0; i < sizeof(init_seq); i++) {
+        if (send_cmd(init_seq[i]) != ESP_OK) {
+            ESP_LOGE(TAG, "Init cmd 0x%02X failed – check wiring SDA=%d SCL=%d",
+                     init_seq[i], OLED_SDA_GPIO, OLED_SCL_GPIO);
+            return ESP_FAIL;
+        }
+    }
+
+    memset(s_fb, 0, sizeof(s_fb));
+    flush();
+    s_ok = true;
+    ESP_LOGI(TAG, "SSD1306 OK");
+    return ESP_OK;
+}
+
+/* ── Public functions ────────────────────────────────────────────── */
+void oled_clear(void)
+{
+    if (!s_ok) return;
+    memset(s_fb, 0, sizeof(s_fb));
+    flush();
+}
+
+void oled_row(uint8_t row, const char *text, bool invert)
+{
+    if (!s_ok) return;
+    fb_str(row, 0, text, invert);
+    flush();
+}
+
+void oled_boot(const char *l1, const char *l2)
+{
+    if (!s_ok) return;
+    memset(s_fb, 0, sizeof(s_fb));
+    fb_str(0, 0, "IoT Monitor",  false);
+    fb_str(1, 0, "23EC074",      false);
+    if (l1) fb_str(3, 0, l1, false);
+    if (l2) fb_str(4, 0, l2, false);
+    flush();
+}
+
+void oled_sensors(float temp, float hum,
+                  float ax, float ay, float az,
+                  float gx, float gy, float gz)
+{
+    if (!s_ok) return;
+    char buf[22];
+
+    fb_str(0, 0, " Sensor Data  ", true);   /* inverted header */
+
+    snprintf(buf, sizeof(buf), "T:%.1fC  H:%.1f%%", temp, hum);
+    fb_str(1, 0, buf, false);
+
+    snprintf(buf, sizeof(buf), "AX:%.2f AY:%.2f", ax, ay);
+    fb_str(2, 0, buf, false);
+
+    snprintf(buf, sizeof(buf), "AZ:%.2f", az);
+    fb_str(3, 0, buf, false);
+
+    snprintf(buf, sizeof(buf), "GX:%.1f GY:%.1f", gx, gy);
+    fb_str(4, 0, buf, false);
+
+    snprintf(buf, sizeof(buf), "GZ:%.1f", gz);
+    fb_str(5, 0, buf, false);
+
+    flush();
+}
+
+void oled_status(const char *ip, bool mqtt_ok, bool stm32_ok, char broker_char)
+{
+    if (!s_ok) return;
+    char buf[22];
+
+    snprintf(buf, sizeof(buf), "W:%s", ip ? ip : "---");
+    fb_str(6, 0, buf, false);
+
+    snprintf(buf, sizeof(buf), "M:%s STM:%s Br:%c",
+             mqtt_ok  ? "OK" : "XX",
+             stm32_ok ? "OK" : "??",
+             broker_char);
+    fb_str(7, 0, buf, false);
+
+    flush();
+}

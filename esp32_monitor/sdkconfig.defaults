@@ -1,0 +1,18 @@
+# ── WiFi ──────────────────────────────────────────────────────
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+
+# ── MQTT ──────────────────────────────────────────────────────
+CONFIG_MQTT_BUFFER_SIZE=1024
+CONFIG_MQTT_OUTBOX_EXPIRED_TIMEOUT_MS=30000
+
+# ── HTTP Server ───────────────────────────────────────────────
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+
+# ── NVS ───────────────────────────────────────────────────────
+CONFIG_NVS_ENCRYPTION=n
+
+# ── Logging ───────────────────────────────────────────────────
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
