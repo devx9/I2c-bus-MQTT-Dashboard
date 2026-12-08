@@ -1,16 +1,33 @@
-# IoT Multi-Sensor Monitoring System with Intelligent WiFi Provisioning
+# IoT Multi-Sensor Monitoring System
 
-**Dev Patel · 23EC074 · Epsilon Electronics**
+An end-to-end embedded IoT pipeline. An **STM32F103C8T6** reads an **MPU-9250** (IMU) and an **AM2320** (temperature/humidity) over a shared **I2C** bus and streams the data over **UART** to an **ESP32**. The ESP32 handles WiFi provisioning, shows live values on an **OLED**, and publishes everything to an **MQTT** broker. An Android dashboard (MIT App Inventor) shows the data and sends control commands back.
 
-A complete embedded IoT pipeline: MPU-9250 (IMU) and AM2320 (temperature/humidity) sensors communicate over an I2C bus to an STM32F103C8T6, which sends checksum-protected packets over UART to an ESP32. The ESP32 provisions WiFi, drives a real-time OLED display, and publishes sensor data to an MQTT broker — all controllable remotely from a MIT App Inventor Android app.
+![Hardware setup](docs/images/hardware_setup.jpg)
+
+*Prototype on a breadboard and dotted PCB: ESP32 (left), STM32 Blue Pill (top right), MPU-9250 and AM2320 sensors, SSD1306 OLED (centre).*
 
 ---
 
-## System Architecture
+## Features
+
+- **Sensor acquisition (STM32):** MPU-9250 (accelerometer + gyroscope) and AM2320 (temperature + humidity) on one I2C bus, sent to the ESP32 over UART.
+- **Smart WiFi provisioning (ESP32):**
+  - SoftAP web portal that scans and lists nearby networks, or SmartConfig (ESP-Touch).
+  - 10-second boot window: hold the BOOT button for 2 seconds to force re-provisioning.
+  - 90-second fallback to stored default credentials if the portal is not submitted.
+  - Credentials saved in NVS, so the device reconnects automatically on later boots.
+- **MQTT:** publishes sensor data and status, subscribes to control topics. Primary and fallback broker, plus last-will "offline" status.
+- **Remote control:** toggle the STM32 LED, enable/disable each sensor, and change the sampling interval over MQTT.
+- **Live OLED display:** sensor values, IP address and link status on a 128×64 SSD1306 (custom driver, no extra library).
+- **Android dashboard:** live data and control buttons, built with MIT App Inventor.
+
+---
+
+## System architecture
 
 ```
 [MPU-9250]──┐
-            I2C──[STM32F103C8T6]──UART──[ESP32]──WiFi──[MQTT Broker]──[MIT App]
+            I2C──[STM32F103C8T6]──UART──[ESP32]──WiFi──[MQTT broker]──[Android app]
 [AM2320  ]──┘                              │
                                         [OLED]
 ```
@@ -21,154 +38,155 @@ A complete embedded IoT pipeline: MPU-9250 (IMU) and AM2320 (temperature/humidit
 
 | Component | Role |
 |---|---|
-| STM32F103C8T6 (Blue Pill) | Sensor acquisition via I2C, UART TX to ESP32 |
-| ESP32 Dev Module | WiFi, MQTT, OLED display, UART RX from STM32 |
+| STM32F103C8T6 (Blue Pill) | Reads sensors over I2C, sends data to ESP32 over UART |
+| ESP32 Dev Module | WiFi, MQTT, OLED display, UART link to STM32 |
 | MPU-9250 | 3-axis accelerometer + 3-axis gyroscope (I2C 0x68) |
 | AM2320 | Temperature + humidity (I2C 0x5C) |
-| SSD1306 OLED 128×64 | Real-time status display |
+| SSD1306 OLED 128×64 | Live status display (I2C 0x3C) |
 
 ### Wiring
 
-**STM32 I2C1 (shared bus)**
-- PB6 → SCL (MPU-9250 SCL + AM2320 SCL, with 4.7 kΩ pull-ups to 3.3 V)
-- PB7 → SDA (MPU-9250 SDA + AM2320 SDA)
-
-**STM32 → ESP32 UART**
-- PA9 (TX) → ESP32 GPIO16 (RX)
-- PA10 (RX) → ESP32 GPIO17 (TX)
-
-**ESP32 OLED (I2C0)**
-- GPIO21 SDA · GPIO22 SCL
-
-**STM32 Debug (UART2)**
-- PA2 TX → USB-TTL RX (for serial monitor on Mac)
+| Connection | Pins |
+|---|---|
+| STM32 I2C1 (shared sensor bus) | PB6 → SCL, PB7 → SDA (4.7 kΩ pull-ups to 3.3 V) |
+| STM32 → ESP32 (UART, 115200) | PA9 (TX) → GPIO16 (RX), PA10 (RX) ← GPIO17 (TX) |
+| ESP32 → OLED (I2C) | GPIO21 → SDA, GPIO22 → SCL |
+| STM32 debug (optional) | PA2 (TX) → USB-TTL RX |
 
 ---
 
-## ESP32 Features
+## UART protocol
 
-### Smart WiFi Provisioning
-- **Boot window:** 10 seconds after reset — hold the BOOT button for 2 seconds to force re-provisioning.
-- **SoftAP portal** (`USE_SMARTCONFIG 0`): Connect to `IoT_Monitor_074` / `12345678`, open `http://192.168.4.1`. The portal scans and lists nearby networks so you can tap to select.
-- **SmartConfig** (`USE_SMARTCONFIG 1`): Use the ESP-Touch mobile app.
-- **90-second fallback:** If the portal is not submitted within 90 seconds, the device auto-connects to the hardcoded fallback credentials in `config.h`.
-- **NVS persistence:** Once credentials are saved, the device connects automatically on every subsequent boot.
+STM32 → ESP32, one line per sample:
 
-### MQTT Topics
+```
+T:25.30,H:60.20,AX:0.123,AY:-0.045,AZ:9.810,GX:0.12,GY:-0.23,GZ:0.05\r\n
+```
+
+ESP32 → STM32, command lines:
+
+```
+CMD:LED:1
+CMD:SENSOR:MPU:0
+CMD:INTERVAL:500
+```
+
+---
+
+## MQTT topics
 
 | Direction | Topic | Payload |
 |---|---|---|
 | Publish | `iot/AM` | `{"temp":26.7,"hum":46.1}` |
 | Publish | `iot/MPU` | `{"ax":0.10,"ay":0.03,"az":0.94,"gx":0.19,"gy":9.8,"gz":-1.6}` |
 | Publish | `iot/status` | `{"status":"online"}` |
-| Subscribe | `iot/ctrl/led` | `1` or `0` — toggle STM32 PC13 LED |
-| Subscribe | `iot/ctrl/sensor` | `MPU:0`, `MPU:1`, `AM:0`, `AM:1` — enable/disable sensors |
-| Subscribe | `iot/ctrl/interval` | `500` — set sampling interval in ms |
-| Subscribe | `iot/ctrl/raw` | Any string → forwarded raw to STM32 |
+| Subscribe | `iot/ctrl/led` | `1` or `0`, toggles the STM32 LED |
+| Subscribe | `iot/ctrl/sensor` | `MPU:0`, `MPU:1`, `AM:0`, `AM:1` |
+| Subscribe | `iot/ctrl/interval` | sampling interval in ms (100–60000) |
+| Subscribe | `iot/ctrl/raw` | any string, forwarded to the STM32 |
 
-### OLED Display Layout (128×64)
+> The default brokers are free **public** brokers, so anyone can read these topics. For real use, change the topic prefix in `config.h` or use a private broker.
+
+---
+
+## OLED display
+
+![OLED display](docs/images/oled_display.jpg)
 
 ```
-Row 0:  [ Sensor Data ]   ← inverted header
-Row 1:  T:26.7C  H:46.1%
-Row 2:  AX:0.10  AY:0.03
+Row 0:  [ Sensor Data ]          inverted header
+Row 1:  T:29.8C  H:99.4%
+Row 2:  AX:0.08  AY:0.03
 Row 3:  AZ:0.94
-Row 4:  GX:0.2  GY:9.8
-Row 5:  GZ:-1.6
-Row 6:  W:192.168.0.xx
-Row 7:  M:OK STM:OK Br:b
+Row 4:  GX:0.6   GY:10.2
+Row 5:  GZ:-2.0
+Row 6:  W:<ESP32 IP address>
+Row 7:  M:OK STM:OK Br:m         MQTT / STM32 link / brightness
 ```
 
 ---
 
-## MIT App Inventor Android App
+## Android dashboard
 
-Located in `MIT App/`. Install `Live_MQTT_Dashboard.apk` on any Android device.
+Located in `MIT App/`. Install `Live_MQTT_Dashboard.apk` on an Android phone.
 
-| | |
+| Live data | Broker settings |
 |---|---|
 | ![Screen 1](MIT%20App/screen-1.jpg) | ![Screen 2](MIT%20App/screen-2.jpg) |
 
-The app connects to the same MQTT broker and displays live sensor values. It also has buttons to send control commands (LED toggle, sensor on/off, interval change).
-
 ---
 
-## Quick Start
+## Quick start
 
-### 1. Flash STM32
-Open the STM32 project in STM32CubeIDE. Sensors are on I2C1 (PB6/PB7). If sensors are not connected, the firmware sends all-zero packets — the ESP32 pipeline still works for testing.
+### 1. Flash the STM32
 
-### 2. Configure ESP32
+1. Open `stm32_firmware/` in **STM32CubeIDE** (File → Open Projects from File System).
+2. Build and flash through ST-Link.
+3. Without sensors connected, the firmware still sends zero-value packets so you can test the ESP32 side.
+
+### 2. Configure the ESP32
 
 Edit `esp32_monitor/main/config.h`:
 
 ```c
-// Change fallback WiFi (used if portal not submitted in 90 s)
-#define FALLBACK_SSID   "YourSSID"
+#define FALLBACK_SSID   "YourSSID"       // used if the portal is not submitted in 90 s
 #define FALLBACK_PASS   "YourPassword"
-
-// Change provisioning mode: 0 = SoftAP web portal, 1 = SmartConfig app
-#define USE_SMARTCONFIG  0
+#define USE_SMARTCONFIG 0                // 0 = SoftAP portal, 1 = SmartConfig app
 ```
 
-### 3. Build and Flash ESP32
+> Do not commit your real WiFi name or password.
+
+### 3. Build and flash the ESP32 (macOS)
 
 ```bash
+. ~/esp/esp-idf/export.sh        # load ESP-IDF (v5.1 or v5.2)
 cd esp32_monitor
 idf.py set-target esp32
 idf.py build
+ls /dev/cu.*                     # find your port
 idf.py -p /dev/cu.usbserial-XXXX flash monitor
 ```
 
-> Requires ESP-IDF v5.1 or v5.2. Find your port with: `ls /dev/cu.*`
+### 4. First-boot WiFi setup
 
-### 4. First Boot WiFi Setup
+1. Connect your phone or laptop to the WiFi network `IoT_Monitor_Setup` (password in `config.h`).
+2. Open `http://192.168.4.1` in a browser.
+3. Pick your WiFi network, enter the password and press Connect. The device saves it and reboots.
 
-1. Connect your phone/laptop to WiFi `IoT_Monitor_074` (password `12345678`)
-2. Open `http://192.168.4.1` in your browser
-3. Select your home WiFi from the dropdown and enter the password
-4. Click Connect — device saves credentials and reboots
+### 5. View the data
 
-### 5. View Data
-
-Subscribe to `iot/#` on any MQTT client (MQTTx, MQTT Explorer) connected to `broker.emqx.io:1883`. Or install the Android app from `MIT App/`.
+Subscribe to `iot/#` in any MQTT client (MQTTX, MQTT Explorer) connected to `broker.emqx.io:1883`, or use the Android app.
 
 ---
 
-## Project Structure
+## Project structure
 
 ```
 I2c_bus_MQTT_Dashboard/
 ├── README.md
 ├── LICENSE
 ├── .gitignore
-├── MIT App/
-│   ├── Live_MQTT_Dashboard.apk   ← install on Android
-│   ├── screen-1.jpg
-│   └── screen-2.jpg
-└── esp32_monitor/                ← ESP-IDF v5.1/5.2 project
+├── docs/images/                  hardware and OLED photos
+├── MIT App/                      Android dashboard (APK + screenshots)
+├── stm32_firmware/               STM32CubeIDE project (STM32F103C8T6)
+└── esp32_monitor/                ESP-IDF project
     ├── CMakeLists.txt
     ├── sdkconfig.defaults
     └── main/
-        ├── CMakeLists.txt
-        ├── config.h              ← all settings here
+        ├── config.h              all settings
         ├── main.c
-        ├── wifi_manager.c/h      ← SoftAP + SmartConfig + NVS
-        ├── mqtt_manager.c/h      ← primary broker + fallback
-        ├── oled.c/h              ← SSD1306 driver (no lib needed)
-        └── uart_handler.c/h     ← bidirectional STM32 UART
+        ├── wifi_manager.c/h      SoftAP + SmartConfig + NVS
+        ├── mqtt_manager.c/h      primary broker + fallback
+        ├── oled.c/h              SSD1306 driver
+        └── uart_handler.c/h      bidirectional STM32 link
 ```
 
 ---
 
-## Dependencies
+## Tools
 
-- [ESP-IDF v5.1+](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/index.html) — all components used are built-in (no idf_component.yml needed)
-- STM32CubeIDE + STM32CubeMX for the STM32 side
-- MQTT broker: `broker.emqx.io` (free public) or any broker
-
----
+STM32CubeIDE / CubeMX · ESP-IDF v5.1+ · MIT App Inventor · MQTTX
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
